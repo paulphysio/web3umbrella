@@ -1,0 +1,20 @@
+# Anchor / Rust
+.anchor
+target
+**/*.rs.bk
+test-ledger
+# Node / Next
+node_modules
+.next
+out
+# Secrets & keys
+.env
+.env.*
+!.env.example
+*-keypair.json
+id.json
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

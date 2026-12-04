@@ -14,7 +14,7 @@ import {
 } from "@solana/spl-token";
 import idl from "./idl.json";
 import { PROGRAM_ID, USDC_MINT, assetForFeed, type AssetSymbol } from "./config";
-import { estimateSwapOutput, i80f48ToNumber, priceFromReserves } from "./pm-math";
+import { capitalPhi, estimateSwapOutput, i80f48ToNumber, phi, priceFromReserves } from "./pm-math";
 
 const USDC = 1e6;
 
@@ -37,6 +37,7 @@ export type UmbrellaMarket = {
   reserveYes: number; // base units
   reserveNo: number;
   lZero: number;
+  lastAccrualTs: number;
   totalLpShares: number;
 };
 
@@ -89,6 +90,7 @@ export async function fetchUmbrellas(connection: Connection): Promise<UmbrellaMa
         reserveYes: i80f48ToNumber(m.reserveYes),
         reserveNo: i80f48ToNumber(m.reserveNo),
         lZero: i80f48ToNumber(m.lZero),
+        lastAccrualTs: num(m.lastAccrualTs),
         totalLpShares: i80f48ToNumber(m.totalLpShares),
       });
     }
@@ -100,16 +102,34 @@ export function lEffAt(m: UmbrellaMarket, now: number) {
   return m.lZero * Math.sqrt(Math.max(m.endTs - now, 1));
 }
 
+/**
+ * Reserves as the program will see them at `now`. Stored reserves are sized for the
+ * liquidity at the last trade; liquidity shrinks with sqrt(time left), and every
+ * instruction first re-sizes the reserves at the same price (accrual.rs). Quoting
+ * from the stale reserves overstates the pool and makes cover look nearly free.
+ */
+export function liveReserves(m: UmbrellaMarket, now: number) {
+  const t = Math.min(now, m.endTs);
+  const lOld = m.lZero * Math.sqrt(Math.max(m.endTs - m.lastAccrualTs, 1));
+  const lNew = m.lZero * Math.sqrt(Math.max(m.endTs - t, 1));
+  if (lOld <= 0 || t <= m.lastAccrualTs) return { x: m.reserveYes, y: m.reserveNo, l: lNew };
+  // u = Phi^-1(price), read straight off the reserves; clamp to the program's 0.0001..0.9999 bounds.
+  const u = Math.min(Math.max((m.reserveNo - m.reserveYes) / lOld, -3.719), 3.719);
+  const p = capitalPhi(u);
+  return { x: lNew * (u * p + phi(u) - u), y: lNew * (u * p + phi(u)), l: lNew };
+}
+
 /** Market-implied chance the crash happens (price of 1 YES in USDC). */
 export function crashOdds(m: UmbrellaMarket, now: number) {
-  const l = lEffAt(m, now);
-  if (l <= 0 || (m.reserveYes <= 0 && m.reserveNo <= 0)) return null;
-  return priceFromReserves(m.reserveYes, m.reserveNo, l);
+  const { x, y, l } = liveReserves(m, now);
+  if (l <= 0 || (x <= 0 && y <= 0)) return null;
+  return priceFromReserves(x, y, l);
 }
 
 /** Cover (USDC paid out if it crashes) bought by spending `premiumUsd`. */
 export function coverForPremium(m: UmbrellaMarket, premiumUsd: number, now: number) {
-  const est = estimateSwapOutput(m.reserveYes, m.reserveNo, lEffAt(m, now), premiumUsd * USDC, "yes");
+  const { x, y, l } = liveReserves(m, now);
+  const est = estimateSwapOutput(x, y, l, premiumUsd * USDC, "yes");
   return est.output / USDC;
 }
 
@@ -129,7 +149,7 @@ export function premiumForCover(m: UmbrellaMarket, coverUsd: number, now: number
 
 /** Largest cover the pool can sell right now (keeps the quote sane). */
 export function maxCover(m: UmbrellaMarket, now: number) {
-  return Math.floor(coverForPremium(m, m.reserveYes / USDC, now) * 0.9);
+  return Math.floor(coverForPremium(m, liveReserves(m, now).x / USDC, now) * 0.9);
 }
 
 const cu = () => ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }); // pm-AMM swap math needs ~435k CU

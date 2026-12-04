@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
-import { ConnectButton, NoWalletHint } from "./connect-button";
+import { ConnectButton } from "./connect-button";
 import { AnimatePresence, motion } from "framer-motion";
 import { Sky, UmbrellaIcon } from "./sky";
 import { CoverCard } from "./cover-card";
@@ -22,6 +22,7 @@ export default function App() {
   const balances = useBalances();
   const sender = useSend();
   const [funding, setFunding] = useState(false);
+  const [faucetMsg, setFaucetMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const all = umbrellas.data ?? [];
   const solPrice = prices.data?.SOL?.price;
@@ -46,20 +47,35 @@ export default function App() {
   };
 
   const getFunds = async () => {
-    if (!publicKey) return;
+    if (!publicKey) {
+      setFaucetMsg({ ok: false, text: "Connect your wallet first." });
+      return;
+    }
     setFunding(true);
+    setFaucetMsg(null);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 90_000);
     try {
       const r = await fetch("/api/faucet", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ wallet: publicKey.toBase58() }),
+        signal: ctrl.signal,
       });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error ?? "Faucet failed");
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error ?? `Faucet failed (HTTP ${r.status})`);
+      setFaucetMsg({ ok: true, text: "1,000 test USDC sent. It shows up in a few seconds." });
       balances.refresh();
+      setTimeout(balances.refresh, 4000);
     } catch (e) {
-      alert((e as Error).message);
+      const err = e as Error;
+      console.error("faucet", err);
+      setFaucetMsg({
+        ok: false,
+        text: err.name === "AbortError" ? "Devnet is slow right now. Try again in a minute." : err.message,
+      });
     } finally {
+      clearTimeout(timer);
       setFunding(false);
     }
   };
@@ -75,8 +91,6 @@ export default function App() {
           </div>
           <ConnectButton />
         </header>
-
-        <NoWalletHint />
 
         <section className="pt-6 text-white drop-shadow-sm">
           <p className="text-sm uppercase tracking-widest text-white/80">SOL now · Pyth</p>
@@ -100,8 +114,14 @@ export default function App() {
                   disabled={funding}
                   className="mt-3 rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-900 disabled:opacity-60"
                 >
-                  {funding ? "Sending…" : "Get 1,000 test USDC"}
+                  {funding ? "Sending… (up to 30s)" : "Get 1,000 test USDC"}
                 </button>
+              )}
+              {faucetMsg && (
+                <p className={`mt-2 text-sm ${faucetMsg.ok ? "text-white" : "font-medium text-red-100"}`}>
+                  {faucetMsg.ok ? "✓ " : "⚠ "}
+                  {faucetMsg.text}
+                </p>
               )}
             </div>
           )}

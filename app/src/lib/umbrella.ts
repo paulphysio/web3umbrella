@@ -132,7 +132,7 @@ export function maxCover(m: UmbrellaMarket, now: number) {
   return Math.floor(coverForPremium(m, m.reserveYes / USDC, now) * 0.9);
 }
 
-const cu = () => ComputeBudgetProgram.setComputeUnitLimit({ units: 400_000 });
+const cu = () => ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }); // pm-AMM swap math needs ~435k CU
 
 function atas(user: PublicKey, m: UmbrellaMarket) {
   return {

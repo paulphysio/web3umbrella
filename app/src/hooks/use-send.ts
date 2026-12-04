@@ -30,8 +30,14 @@ export function useSend() {
           // Wallet only signs; we broadcast to our own devnet RPC and keep re-sending until it lands.
           // (Letting the wallet send means it uses its own RPC, where devnet transactions can vanish.)
           const signed = await signTransaction(tx);
+          if (signed.recentBlockhash !== blockhash) {
+            // The wallet swapped in its own blockhash, i.e. it is on another network (usually mainnet).
+            throw new Error("WRONG_NETWORK");
+          }
           const raw = signed.serialize();
-          signature = await connection.sendRawTransaction(raw, { maxRetries: 0 });
+          // Phantom already simulated it. Skipping preflight avoids "Blockhash not found" from a
+          // devnet RPC node that is a few slots behind the one that gave us the blockhash.
+          signature = await connection.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 });
           await confirmWithRebroadcast(connection, raw, signature, lastValidBlockHeight);
         } else {
           signature = await sendTransaction(tx, connection);
@@ -76,6 +82,8 @@ function friendly(e: unknown) {
   const logLine = logs.find((l) => /Error Message:|failed:/.test(l));
   const msg = String((e as Error)?.message ?? e) + (logLine ? " " + logLine : "");
   if (/User rejected/i.test(msg)) return "You cancelled in your wallet.";
+  if (msg.includes("WRONG_NETWORK"))
+    return "Your wallet is on the wrong network. In Phantom: Settings → Developer Settings → Testnet Mode on, Solana = Devnet. Then try again.";
   if (/insufficient (funds|lamports)|0x1\b/i.test(msg)) return "Not enough balance. Grab test funds first.";
   if (/SlippageExceeded|InsufficientOutput|0x1775|0x1776/i.test(msg)) return "Price moved. Try again.";
   if (/MarketExpired/i.test(msg)) return "This umbrella just expired.";
